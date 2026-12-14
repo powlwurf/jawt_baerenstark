@@ -2,6 +2,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   buildTeamsFromPlayers,
+  getTeamCount,
   applyRoundScores,
   sortStandings,
   getRankedStandings,
@@ -165,6 +166,73 @@ describe("Volleyball Tournament - Unit Tests", () => {
           totalCount,
           `Run #${run}: Assigned players count mismatch`
         );
+      }
+    });
+  });
+
+  describe("Dynamic Team Count & Team Ordering", () => {
+    it("should pick 2, 4 or 6 teams depending on the active player count (including boundaries)", () => {
+      assert.equal(getTeamCount(0), 2);
+      assert.equal(getTeamCount(12), 2, "12 players -> 1 match");
+      assert.equal(getTeamCount(13), 4, "13 players -> 2 matches");
+      assert.equal(getTeamCount(20), 4, "20 players -> 2 matches");
+      assert.equal(getTeamCount(21), 6, "21 players -> 3 matches");
+      assert.equal(getTeamCount(40), 6);
+    });
+
+    it("should build the requested number of teams and keep all players when using 2 or 4 teams", () => {
+      for (const [men, women, teamCount] of [[6, 4, 2], [8, 8, 4]]) {
+        const players = createMockPlayers(men, women);
+        const teams = buildTeamsFromPlayers(players, teamCount);
+
+        assert.equal(teams.length, teamCount);
+        assert.equal(teams.flatMap(t => t.players).length, players.length);
+      }
+    });
+
+    it("should sort teams largest first and renumber ids sequentially", () => {
+      // 17 players over 6 teams -> sizes 3,3,3,3,3,2 in some order before sorting
+      for (let run = 0; run < 20; run++) {
+        const teams = buildTeamsFromPlayers(createMockPlayers(9, 8), 6);
+        const sizes = teams.map(t => t.players.length);
+
+        assert.deepEqual(teams.map(t => t.id), [1, 2, 3, 4, 5, 6], "Team ids must be 1..N in order");
+        assert.deepEqual(sizes, [...sizes].sort((a, b) => b - a), `Teams must be sorted largest first: [${sizes.join(", ")}]`);
+        assert.equal(sizes[sizes.length - 1], 2, "The smallest team must be last (on the last field)");
+      }
+    });
+
+    it("should only count active players when choosing the team count and building teams", () => {
+      const players = createMockPlayers(8, 8); // 16 players -> 4 teams
+      players.slice(0, 5).forEach(p => { p.active = false; }); // 11 active -> 2 teams
+
+      const activeCount = players.filter(p => p.active !== false).length;
+      const teams = buildTeamsFromPlayers(players, getTeamCount(activeCount));
+
+      assert.equal(teams.length, 2);
+      assert.equal(teams.flatMap(t => t.players).length, 11);
+      assert.ok(teams.flatMap(t => t.players).every(p => p.active !== false));
+    });
+
+    it("should always give field 1 the largest total number of players across all fields", () => {
+      // Pair teams like confirmStartRound(): (1+2) on field 1, (3+4) on field 2, ...
+      for (let total = 2; total <= 40; total++) {
+        for (let run = 0; run < 10; run++) {
+          const men = Math.floor(Math.random() * (total + 1));
+          const players = createMockPlayers(men, total - men);
+          const teams = buildTeamsFromPlayers(players, getTeamCount(total));
+
+          const fieldTotals = [];
+          for (let i = 0; i + 1 < teams.length; i += 2) {
+            fieldTotals.push(teams[i].players.length + teams[i + 1].players.length);
+          }
+
+          assert.equal(
+            fieldTotals[0],
+            Math.max(...fieldTotals),
+            `Field 1 must have the most players for ${total} players (${men}M): [${fieldTotals.join(", ")}]`
+          );
+        }
       }
     });
   });

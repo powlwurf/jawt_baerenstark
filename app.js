@@ -125,11 +125,25 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
     teamIndex = (teamIndex + 1) % teamCount;
   });
 
+  // Larger teams (N players) first, smaller teams (N-1 players) last.
+  // Teams are paired in order (1+2 on field 1, 3+4 on field 2, ...), so the
+  // largest teams start on field 1 and the last field has the fewest players.
+  teams.sort((a, b) => b.players.length - a.players.length);
+  teams.forEach((t, i) => { t.id = i + 1; });
+
   return teams;
 }
 
+// 12 players or less: 1 match (2 teams); 20 players or less: 2 matches (4 teams); otherwise 3 matches (6 teams)
+function getTeamCount(activePlayerCount) {
+  if (activePlayerCount <= 12) return 2;
+  if (activePlayerCount <= 20) return 4;
+  return 6;
+}
+
 function buildTeams() {
-  currentTeams = buildTeamsFromPlayers(players, 6);
+  const activeCount = players.filter(p => p.active !== false).length;
+  currentTeams = buildTeamsFromPlayers(players, getTeamCount(activeCount));
 }
 
 // --- Start a Round ---
@@ -143,11 +157,10 @@ function confirmStartRound() {
   roundNumber++;
   buildTeams();
 
-  currentMatches = [
-    [currentTeams[0], currentTeams[1]],
-    [currentTeams[2], currentTeams[3]],
-    [currentTeams[4], currentTeams[5]]
-  ];
+  currentMatches = [];
+  for (let i = 0; i + 1 < currentTeams.length; i += 2) {
+    currentMatches.push([currentTeams[i], currentTeams[i + 1]]);
+  }
 
   renderTeams();
   renderMatches();
@@ -194,7 +207,7 @@ function renderMatches() {
   matchesDiv.innerHTML =
     currentMatches.map((m, i) => `
       <div class="match">
-        Team ${m[0].id} <input id="a${i}" type="number" min="0" placeholder="0" />
+        Feld ${i + 1}: Team ${m[0].id} <input id="a${i}" type="number" min="0" placeholder="0" />
         :
         <input id="b${i}" type="number" min="0" placeholder="0" />
         Team ${m[1].id}
@@ -786,6 +799,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     shuffle,
     buildTeamsFromPlayers,
+    getTeamCount,
     applyRoundScores,
     sortStandings,
     getRankedStandings,
