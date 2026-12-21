@@ -7,11 +7,17 @@ const {
   sortStandings,
   getRankedStandings,
   addNewPlayer,
+  editPlayer,
+  updatePlayerGender,
+  updatePlayerName,
   removePlayer,
   getPresentationStandings,
   saveTournamentState,
   loadTournamentState,
-  clearTournamentState
+  clearTournamentState,
+  getTeammateCount,
+  getOpponentCount,
+  calculateAssignmentCost
 } = require("../app.js");
 
 function createMockPlayers(menCount, womenCount) {
@@ -394,6 +400,138 @@ describe("Volleyball Tournament - Unit Tests", () => {
       assert.ok(Math.max(...womenCounts) - Math.min(...womenCounts) <= 1, "Women must still be equally distributed");
       assert.ok(Math.max(...totalCounts) - Math.min(...totalCounts) <= 1, "Total team sizes must be balanced");
     });
+
+    it("should edit player gender and preserve all scores, stats, and history", () => {
+      const existingPlayers = [
+        {
+          name: "Alex",
+          gender: "M",
+          stars: 6,
+          pointDiff: 14,
+          gamesPlayed: 3,
+          lastTeammates: ["Sam"],
+          pastTeammates: { Sam: 1 },
+          pastOpponents: { Chris: 1 },
+          active: true
+        },
+        {
+          name: "Sam",
+          gender: "F",
+          stars: 4,
+          pointDiff: 2,
+          gamesPlayed: 3,
+          lastTeammates: ["Alex"],
+          pastTeammates: { Alex: 1 },
+          pastOpponents: {},
+          active: true
+        }
+      ];
+
+      // Change Alex from M to F
+      const updated = editPlayer(existingPlayers, { name: "Alex", gender: "F" });
+      const alex = updated.find(p => p.name === "Alex");
+
+      assert.equal(alex.gender, "F", "Gender should be updated to F");
+      assert.equal(alex.stars, 6, "Stars should be preserved");
+      assert.equal(alex.pointDiff, 14, "PointDiff should be preserved");
+      assert.equal(alex.gamesPlayed, 3, "GamesPlayed should be preserved");
+      assert.deepEqual(alex.pastTeammates, { Sam: 1 }, "Past teammates should be preserved");
+      assert.deepEqual(alex.pastOpponents, { Chris: 1 }, "Past opponents should be preserved");
+
+      // Verify updatePlayerGender alias also works
+      const updated2 = updatePlayerGender(updated, "Alex", "M");
+      assert.equal(updated2.find(p => p.name === "Alex").gender, "M");
+    });
+
+    it("should edit player name and preserve all scores, stats, and migrate history references", () => {
+      const existingPlayers = [
+        {
+          name: "Alex",
+          gender: "M",
+          stars: 6,
+          pointDiff: 14,
+          gamesPlayed: 3,
+          lastTeammates: ["Sam"],
+          pastTeammates: { Sam: 2 },
+          pastOpponents: { Chris: 1 },
+          active: true
+        },
+        {
+          name: "Sam",
+          gender: "F",
+          stars: 4,
+          pointDiff: 2,
+          gamesPlayed: 3,
+          lastTeammates: ["Alex"],
+          pastTeammates: { Alex: 2 },
+          pastOpponents: { Alex: 1 },
+          active: true
+        }
+      ];
+
+      // Change Alex's name to Alexander
+      const updated = editPlayer(existingPlayers, { name: "Alex", newName: "Alexander" });
+      const alexander = updated.find(p => p.name === "Alexander");
+      const sam = updated.find(p => p.name === "Sam");
+
+      assert.ok(alexander, "Player with new name Alexander should exist");
+      assert.equal(alexander.stars, 6);
+      assert.equal(alexander.pointDiff, 14);
+      assert.equal(alexander.gamesPlayed, 3);
+      assert.equal(alexander.gender, "M");
+
+      // Verify Sam's teammate and opponent history references to Alex were migrated to Alexander
+      assert.equal(sam.pastTeammates["Alexander"], 2);
+      assert.equal(sam.pastTeammates["Alex"], undefined);
+      assert.equal(sam.pastOpponents["Alexander"], 1);
+      assert.equal(sam.pastOpponents["Alex"], undefined);
+      assert.deepEqual(sam.lastTeammates, ["Alexander"]);
+
+      // Verify updatePlayerName alias
+      const updated2 = updatePlayerName(existingPlayers, "Alex", "Alexander");
+      assert.ok(updated2.some(p => p.name === "Alexander"));
+    });
+
+    it("should edit both player name and gender simultaneously", () => {
+      const players = [{ name: "Alex", gender: "M", stars: 2, pointDiff: 5, active: true }];
+      const updated = editPlayer(players, { name: "Alex", newName: "Alexa", gender: "F" });
+
+      assert.equal(updated.length, 1);
+      assert.equal(updated[0].name, "Alexa");
+      assert.equal(updated[0].gender, "F");
+      assert.equal(updated[0].stars, 2);
+      assert.equal(updated[0].pointDiff, 5);
+    });
+
+    it("should throw an error when editing non-existent or invalid player, or when new name already exists", () => {
+      const players = [
+        { name: "Alex", gender: "M", stars: 0, pointDiff: 0, active: true },
+        { name: "Sam", gender: "F", stars: 0, pointDiff: 0, active: true }
+      ];
+
+      assert.throws(() => editPlayer(players, { name: "", gender: "F" }), /erforderlich/);
+      assert.throws(() => editPlayer(players, { name: "NonExistent", gender: "F" }), /nicht gefunden/);
+      assert.throws(() => editPlayer(players, { name: "Alex", newName: "Sam" }), /existiert bereits/);
+    });
+
+    it("should re-balance teams based on the updated gender distribution after editing a player", () => {
+      // 12 players: originally 12 men, 0 women
+      let players = createMockPlayers(12, 0);
+
+      // Edit 6 players to become women
+      for (let i = 1; i <= 6; i++) {
+        players = editPlayer(players, { name: `Man ${i}`, gender: "F" });
+      }
+
+      // Now 6 men and 6 women
+      const teams = buildTeamsFromPlayers(players, 6);
+      teams.forEach(team => {
+        const men = team.players.filter(p => p.gender === "M").length;
+        const women = team.players.filter(p => p.gender === "F").length;
+        assert.equal(men, 1, "Each team must have 1 man");
+        assert.equal(women, 1, "Each team must have 1 woman");
+      });
+    });
   });
 
   describe("Evaluation Mode (Backwards Spotlight with Red Lantern & Trophy, and Final Standings Table)", () => {
@@ -522,6 +660,154 @@ describe("Volleyball Tournament - Unit Tests", () => {
 
       clearTournamentState();
       assert.equal(store["volleyball_tournament_state"], undefined, "State must be cleared on tournament reset");
+    });
+  });
+
+  describe("Enhanced Matchmaking (Lower Probability for Repeat Teammates & Opponents)", () => {
+    it("should accurately track past teammates and past opponents in applyRoundScores", () => {
+      const p1 = { name: "Alice", gender: "F", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p2 = { name: "Bob", gender: "M", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p3 = { name: "Charlie", gender: "M", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p4 = { name: "Diana", gender: "F", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+
+      const team1 = { id: 1, players: [p1, p2] };
+      const team2 = { id: 2, players: [p3, p4] };
+      const matches = [[team1, team2]];
+      const scores = [{ a: 21, b: 19 }];
+
+      applyRoundScores(matches, scores);
+
+      // Verify p1 teammates: Bob; opponents: Charlie, Diana
+      assert.equal(getTeammateCount(p1, p2), 1);
+      assert.equal(getTeammateCount(p1, p3), 0);
+      assert.equal(getOpponentCount(p1, p3), 1);
+      assert.equal(getOpponentCount(p1, p4), 1);
+      assert.equal(getOpponentCount(p1, p2), 0);
+
+      // Verify p3 teammates: Diana; opponents: Alice, Bob
+      assert.equal(getTeammateCount(p3, p4), 1);
+      assert.equal(getOpponentCount(p3, p1), 1);
+      assert.equal(getOpponentCount(p3, p2), 1);
+    });
+
+    it("should avoid matching players together who were already teammates when alternatives exist", () => {
+      // 12 players: 6 men, 6 women across 4 teams (3 players each: either 2M+1F or 1M+2F)
+      const players = createMockPlayers(6, 6);
+
+      // Simulate round 1
+      const teamsR1 = buildTeamsFromPlayers(players, 4);
+      const matchesR1 = [
+        [teamsR1[0], teamsR1[1]],
+        [teamsR1[2], teamsR1[3]]
+      ];
+      applyRoundScores(matchesR1, [{ a: 25, b: 20 }, { a: 22, b: 25 }]);
+
+      // Run round 2 team generation 20 times to test probability
+      let repeatTeammatesTotal = 0;
+      let totalTeammatePairs = 0;
+
+      for (let run = 0; run < 20; run++) {
+        const teamsR2 = buildTeamsFromPlayers(players, 4);
+        for (const team of teamsR2) {
+          for (let i = 0; i < team.players.length; i++) {
+            for (let j = i + 1; j < team.players.length; j++) {
+              totalTeammatePairs++;
+              if (getTeammateCount(team.players[i], team.players[j]) > 0) {
+                repeatTeammatesTotal++;
+              }
+            }
+          }
+        }
+      }
+
+      // With 12 players, repeat teammates should be 0 or close to 0 (far lower than random baseline ~20%)
+      assert.equal(repeatTeammatesTotal, 0, `Expected 0 repeat teammates across 20 runs, got ${repeatTeammatesTotal}`);
+    });
+
+    it("should avoid matching players against each other who were already opponents when alternatives exist", () => {
+      // 18 players: 9 men, 9 women across 6 teams (3 matches)
+      const players = createMockPlayers(9, 9);
+
+      // Simulate round 1
+      const teamsR1 = buildTeamsFromPlayers(players, 6);
+      const matchesR1 = [
+        [teamsR1[0], teamsR1[1]],
+        [teamsR1[2], teamsR1[3]],
+        [teamsR1[4], teamsR1[5]]
+      ];
+      applyRoundScores(matchesR1, [{ a: 25, b: 20 }, { a: 22, b: 25 }, { a: 25, b: 23 }]);
+
+      // Run round 2 team generation 20 times and count opponent repeats
+      let repeatOpponentsTotal = 0;
+
+      for (let run = 0; run < 20; run++) {
+        const teamsR2 = buildTeamsFromPlayers(players, 6);
+        for (let m = 0; m + 1 < teamsR2.length; m += 2) {
+          const tA = teamsR2[m].players;
+          const tB = teamsR2[m + 1].players;
+          for (const pA of tA) {
+            for (const pB of tB) {
+              if (getOpponentCount(pA, pB) > 0) {
+                repeatOpponentsTotal++;
+              }
+            }
+          }
+        }
+      }
+
+      // Over 20 runs (540 total opponent pairs evaluated), repeat opponents should be heavily minimized (< 25, vs ~94 in random)
+      assert.ok(repeatOpponentsTotal <= 25, `Expected <= 25 repeat opponents across 20 runs with 18 players, got ${repeatOpponentsTotal}`);
+    });
+
+    it("should significantly minimize repeat teammates and repeat opponents over 4 consecutive tournament rounds", (t) => {
+      const players = createMockPlayers(12, 12); // 24 players across 6 teams (4 players per team)
+      let cumulativeTeammateRepeats = 0;
+      let cumulativeOpponentRepeats = 0;
+
+      for (let r = 1; r <= 4; r++) {
+        const teams = buildTeamsFromPlayers(players, 6);
+        const matches = [
+          [teams[0], teams[1]],
+          [teams[2], teams[3]],
+          [teams[4], teams[5]]
+        ];
+
+        // Check repeats in current round
+        let roundTeammateRepeats = 0;
+        let roundOpponentRepeats = 0;
+
+        for (const team of teams) {
+          for (let i = 0; i < team.players.length; i++) {
+            for (let j = i + 1; j < team.players.length; j++) {
+              if (getTeammateCount(team.players[i], team.players[j]) > 0) {
+                roundTeammateRepeats++;
+              }
+            }
+          }
+        }
+
+        for (const [tA, tB] of matches) {
+          for (const pA of tA.players) {
+            for (const pB of tB.players) {
+              if (getOpponentCount(pA, pB) > 0) {
+                roundOpponentRepeats++;
+              }
+            }
+          }
+        }
+
+        cumulativeTeammateRepeats += roundTeammateRepeats;
+        cumulativeOpponentRepeats += roundOpponentRepeats;
+
+        t.diagnostic(`Round ${r}: Teammate repeats = ${roundTeammateRepeats}, Opponent repeats = ${roundOpponentRepeats}`);
+
+        // Apply scores to accumulate history
+        applyRoundScores(matches, [{ a: 25, b: 20 }, { a: 25, b: 23 }, { a: 20, b: 25 }]);
+      }
+
+      // Teammates and opponent repeats should be minimized significantly (far below random baseline of ~40+ and ~70+)
+      assert.ok(cumulativeTeammateRepeats <= 8, `Cumulative teammate repeats should be <= 8, got ${cumulativeTeammateRepeats}`);
+      assert.ok(cumulativeOpponentRepeats <= 45, `Cumulative opponent repeats should be <= 45, got ${cumulativeOpponentRepeats}`);
     });
   });
 });

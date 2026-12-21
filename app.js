@@ -47,6 +47,8 @@ function startTournament() {
       pointDiff: 0,
       gamesPlayed: 0,
       lastTeammates: [],
+      pastTeammates: {},
+      pastOpponents: {},
       active: true
     });
   });
@@ -84,6 +86,93 @@ function shuffle(arr) {
   return copy;
 }
 
+function getTeammateCount(p1, p2) {
+  if (!p1 || !p2 || p1.name === p2.name) return 0;
+  let count1 = 0;
+  const h1 = p1.pastTeammates || p1.teammatesHistory || p1.teammateHistory;
+  if (h1) {
+    if (Array.isArray(h1)) {
+      count1 = h1.filter(n => n === p2.name).length;
+    } else if (typeof h1 === "object" && h1[p2.name]) {
+      count1 = Number(h1[p2.name]) || 0;
+    }
+  } else if (Array.isArray(p1.lastTeammates) && p1.lastTeammates.includes(p2.name)) {
+    count1 = 1;
+  }
+
+  let count2 = 0;
+  const h2 = p2.pastTeammates || p2.teammatesHistory || p2.teammateHistory;
+  if (h2) {
+    if (Array.isArray(h2)) {
+      count2 = h2.filter(n => n === p1.name).length;
+    } else if (typeof h2 === "object" && h2[p1.name]) {
+      count2 = Number(h2[p1.name]) || 0;
+    }
+  } else if (Array.isArray(p2.lastTeammates) && p2.lastTeammates.includes(p1.name)) {
+    count2 = 1;
+  }
+
+  return Math.max(count1, count2);
+}
+
+function getOpponentCount(p1, p2) {
+  if (!p1 || !p2 || p1.name === p2.name) return 0;
+  let count1 = 0;
+  const h1 = p1.pastOpponents || p1.opponentsHistory || p1.opponentHistory;
+  if (h1) {
+    if (Array.isArray(h1)) {
+      count1 = h1.filter(n => n === p2.name).length;
+    } else if (typeof h1 === "object" && h1[p2.name]) {
+      count1 = Number(h1[p2.name]) || 0;
+    }
+  }
+
+  let count2 = 0;
+  const h2 = p2.pastOpponents || p2.opponentsHistory || p2.opponentHistory;
+  if (h2) {
+    if (Array.isArray(h2)) {
+      count2 = h2.filter(n => n === p1.name).length;
+    } else if (typeof h2 === "object" && h2[p1.name]) {
+      count2 = Number(h2[p1.name]) || 0;
+    }
+  }
+
+  return Math.max(count1, count2);
+}
+
+function calculateAssignmentCost(teams) {
+  let cost = 0;
+
+  // 1. Teammates: pairs within the same team
+  for (let t = 0; t < teams.length; t++) {
+    const list = teams[t].players;
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const teamRepeat = getTeammateCount(list[i], list[j]);
+        if (teamRepeat > 0) {
+          cost += teamRepeat * 1000 + teamRepeat * teamRepeat * 500;
+        }
+      }
+    }
+  }
+
+  // 2. Opponents: pairs across opposing teams in the same match (0 vs 1, 2 vs 3, ...)
+  for (let m = 0; m + 1 < teams.length; m += 2) {
+    const teamA = teams[m].players;
+    const teamB = teams[m + 1].players;
+    for (let i = 0; i < teamA.length; i++) {
+      for (let j = 0; j < teamB.length; j++) {
+        const oppRepeat = getOpponentCount(teamA[i], teamB[j]);
+        if (oppRepeat > 0) {
+          cost += oppRepeat * 800 + oppRepeat * oppRepeat * 400;
+        }
+      }
+    }
+  }
+
+  return cost;
+}
+
 function buildTeamsFromPlayers(playerList, teamCount = 6) {
   const teams = Array.from({ length: teamCount }, (_, i) => ({
     id: i + 1,
@@ -100,38 +189,134 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
     return teams;
   }
 
-  // Separate active players by gender and shuffle each group
-  const men = shuffle(activePlayers.filter(p => p.gender === "M"));
-  const women = shuffle(activePlayers.filter(p => p.gender === "F"));
-  const others = shuffle(activePlayers.filter(p => p.gender !== "M" && p.gender !== "F"));
+  const men = activePlayers.filter(p => p.gender === "M");
+  const women = activePlayers.filter(p => p.gender === "F");
+  const others = activePlayers.filter(p => p.gender !== "M" && p.gender !== "F");
 
-  let teamIndex = Math.floor(Math.random() * teamCount);
+  // Determine balanced slot allocation for each team
+  const menSlots = Array(teamCount).fill(0);
+  const womenSlots = Array(teamCount).fill(0);
+  const otherSlots = Array(teamCount).fill(0);
 
-  // Distribute men evenly across teams
-  men.forEach(player => {
-    teams[teamIndex].players.push(player);
-    teamIndex = (teamIndex + 1) % teamCount;
-  });
+  let idx = 0;
+  for (let i = 0; i < men.length; i++) { menSlots[idx]++; idx = (idx + 1) % teamCount; }
+  for (let i = 0; i < women.length; i++) { womenSlots[idx]++; idx = (idx + 1) % teamCount; }
+  for (let i = 0; i < others.length; i++) { otherSlots[idx]++; idx = (idx + 1) % teamCount; }
 
-  // Distribute women evenly across teams, continuing round-robin to balance total team sizes
-  women.forEach(player => {
-    teams[teamIndex].players.push(player);
-    teamIndex = (teamIndex + 1) % teamCount;
-  });
+  let globalBestCost = Infinity;
+  let globalBestCandidates = [];
 
-  // Distribute any other players evenly
-  others.forEach(player => {
-    teams[teamIndex].players.push(player);
-    teamIndex = (teamIndex + 1) % teamCount;
-  });
+  const RESTARTS = 25;
+  const ITERS_PER_RESTART = 100;
 
-  // Larger teams (N players) first, smaller teams (N-1 players) last.
+  for (let restart = 0; restart < RESTARTS; restart++) {
+    const shufMen = shuffle(men);
+    const shufWomen = shuffle(women);
+    const shufOthers = shuffle(others);
+
+    const candidateTeams = Array.from({ length: teamCount }, (_, i) => ({ id: i + 1, players: [] }));
+    let mIdx = 0, wIdx = 0, oIdx = 0;
+    for (let t = 0; t < teamCount; t++) {
+      for (let s = 0; s < menSlots[t]; s++) candidateTeams[t].players.push(shufMen[mIdx++]);
+      for (let s = 0; s < womenSlots[t]; s++) candidateTeams[t].players.push(shufWomen[wIdx++]);
+      for (let s = 0; s < otherSlots[t]; s++) candidateTeams[t].players.push(shufOthers[oIdx++]);
+    }
+
+    let currentCost = calculateAssignmentCost(candidateTeams);
+    if (currentCost === 0) {
+      if (globalBestCost > 0) {
+        globalBestCost = 0;
+        globalBestCandidates = [candidateTeams];
+      } else {
+        globalBestCandidates.push(candidateTeams);
+      }
+      continue;
+    }
+
+    // Local Search with neighborhood exploration
+    for (let iter = 0; iter < ITERS_PER_RESTART; iter++) {
+      let bestMove = null;
+      let bestDelta = 0;
+
+      // 1. Check all same-gender swaps across teams
+      for (let t1 = 0; t1 < teamCount; t1++) {
+        for (let t2 = t1 + 1; t2 < teamCount; t2++) {
+          const p1s = candidateTeams[t1].players;
+          const p2s = candidateTeams[t2].players;
+          for (let i = 0; i < p1s.length; i++) {
+            for (let j = 0; j < p2s.length; j++) {
+              if (p1s[i].gender === p2s[j].gender) {
+                const temp = p1s[i];
+                p1s[i] = p2s[j];
+                p2s[j] = temp;
+
+                const newCost = calculateAssignmentCost(candidateTeams);
+                const delta = newCost - currentCost;
+                if (delta < bestDelta) {
+                  bestDelta = delta;
+                  bestMove = { type: "p", t1, t2, i, j };
+                }
+
+                p2s[j] = p1s[i];
+                p1s[i] = temp;
+              }
+            }
+          }
+
+          // 2. Check whole team swap if equal size
+          if (p1s.length === p2s.length) {
+            const temp = candidateTeams[t1].players;
+            candidateTeams[t1].players = candidateTeams[t2].players;
+            candidateTeams[t2].players = temp;
+
+            const newCost = calculateAssignmentCost(candidateTeams);
+            const delta = newCost - currentCost;
+            if (delta < bestDelta) {
+              bestDelta = delta;
+              bestMove = { type: "t", t1, t2 };
+            }
+
+            candidateTeams[t2].players = candidateTeams[t1].players;
+            candidateTeams[t1].players = temp;
+          }
+        }
+      }
+
+      if (bestMove) {
+        if (bestMove.type === "p") {
+          const temp = candidateTeams[bestMove.t1].players[bestMove.i];
+          candidateTeams[bestMove.t1].players[bestMove.i] = candidateTeams[bestMove.t2].players[bestMove.j];
+          candidateTeams[bestMove.t2].players[bestMove.j] = temp;
+        } else {
+          const temp = candidateTeams[bestMove.t1].players;
+          candidateTeams[bestMove.t1].players = candidateTeams[bestMove.t2].players;
+          candidateTeams[bestMove.t2].players = temp;
+        }
+        currentCost += bestDelta;
+        if (currentCost === 0) break;
+      } else {
+        break;
+      }
+    }
+
+    if (currentCost < globalBestCost) {
+      globalBestCost = currentCost;
+      globalBestCandidates = [candidateTeams.map(t => ({ id: t.id, players: [...t.players] }))];
+    } else if (currentCost === globalBestCost) {
+      globalBestCandidates.push(candidateTeams.map(t => ({ id: t.id, players: [...t.players] })));
+    }
+  }
+
+  const selectedTeams = globalBestCandidates.length > 0
+    ? globalBestCandidates[Math.floor(Math.random() * globalBestCandidates.length)]
+    : Array.from({ length: teamCount }, (_, i) => ({ id: i + 1, players: [] }));
+
   // Teams are paired in order (1+2 on field 1, 3+4 on field 2, ...), so the
   // largest teams start on field 1 and the last field has the fewest players.
-  teams.sort((a, b) => b.players.length - a.players.length);
-  teams.forEach((t, i) => { t.id = i + 1; });
+  selectedTeams.sort((a, b) => b.players.length - a.players.length);
+  selectedTeams.forEach((t, i) => { t.id = i + 1; });
 
-  return teams;
+  return selectedTeams;
 }
 
 // 12 players or less: 1 match (2 teams); 20 players or less: 2 matches (4 teams); otherwise 3 matches (6 teams)
@@ -326,18 +511,55 @@ function applyRoundScores(matches, scores) {
     else if (b > a) sB = 2;
     else sA = sB = 1;
 
-    m[0].players.forEach(p => {
+    const team0 = m[0].players;
+    const team1 = m[1].players;
+
+    team0.forEach(p => {
       p.stars += sA;
       p.pointDiff += a - b;
       p.gamesPlayed++;
-      p.lastTeammates = m[0].players.map(x => x.name);
+      p.lastTeammates = team0.map(x => x.name);
+
+      if (!p.pastTeammates || typeof p.pastTeammates !== "object" || Array.isArray(p.pastTeammates)) {
+        p.pastTeammates = {};
+      }
+      if (!p.pastOpponents || typeof p.pastOpponents !== "object" || Array.isArray(p.pastOpponents)) {
+        p.pastOpponents = {};
+      }
+
+      team0.forEach(teammate => {
+        if (teammate.name !== p.name) {
+          p.pastTeammates[teammate.name] = (p.pastTeammates[teammate.name] || 0) + 1;
+        }
+      });
+
+      team1.forEach(opp => {
+        p.pastOpponents[opp.name] = (p.pastOpponents[opp.name] || 0) + 1;
+      });
     });
 
-    m[1].players.forEach(p => {
+    team1.forEach(p => {
       p.stars += sB;
       p.pointDiff += b - a;
       p.gamesPlayed++;
-      p.lastTeammates = m[1].players.map(x => x.name);
+      p.lastTeammates = team1.map(x => x.name);
+
+      if (!p.pastTeammates || typeof p.pastTeammates !== "object" || Array.isArray(p.pastTeammates)) {
+        p.pastTeammates = {};
+      }
+      if (!p.pastOpponents || typeof p.pastOpponents !== "object" || Array.isArray(p.pastOpponents)) {
+        p.pastOpponents = {};
+      }
+
+      team1.forEach(teammate => {
+        if (teammate.name !== p.name) {
+          p.pastTeammates[teammate.name] = (p.pastTeammates[teammate.name] || 0) + 1;
+        }
+      });
+
+      team0.forEach(opp => {
+        p.pastOpponents[opp.name] = (p.pastOpponents[opp.name] || 0) + 1;
+      });
     });
   });
 }
@@ -388,7 +610,13 @@ function addNewPlayer(playerList, { name, gender }) {
     // Reactivate previously removed player while preserving their accumulated stats
     return playerList.map(p => {
       if (p.name.toLowerCase() === trimmedName.toLowerCase()) {
-        return { ...p, active: true, gender: gender === "F" ? "F" : (gender === "M" ? "M" : p.gender) };
+        return {
+          ...p,
+          active: true,
+          gender: gender === "F" ? "F" : (gender === "M" ? "M" : p.gender),
+          pastTeammates: p.pastTeammates || {},
+          pastOpponents: p.pastOpponents || {}
+        };
       }
       return p;
     });
@@ -400,9 +628,91 @@ function addNewPlayer(playerList, { name, gender }) {
     pointDiff: 0,
     gamesPlayed: 0,
     lastTeammates: [],
+    pastTeammates: {},
+    pastOpponents: {},
     active: true
   };
   return [...playerList, newPlayer];
+}
+
+function editPlayer(playerList, { name, newName, gender }) {
+  if (!name || !name.trim()) {
+    throw new Error("Spielername ist erforderlich.");
+  }
+  const trimmedOldName = name.trim();
+  const existingPlayer = playerList.find(p => p.name.toLowerCase() === trimmedOldName.toLowerCase());
+  if (!existingPlayer) {
+    throw new Error(`Spieler "${trimmedOldName}" wurde nicht gefunden.`);
+  }
+
+  const trimmedNewName = (newName !== undefined && newName !== null && newName.trim() !== "")
+    ? newName.trim()
+    : existingPlayer.name;
+
+  if (trimmedNewName.toLowerCase() !== existingPlayer.name.toLowerCase()) {
+    const nameConflict = playerList.find(p =>
+      p.name.toLowerCase() === trimmedNewName.toLowerCase() &&
+      p.name.toLowerCase() !== existingPlayer.name.toLowerCase()
+    );
+    if (nameConflict) {
+      throw new Error(`Ein Spieler mit dem Namen "${trimmedNewName}" existiert bereits.`);
+    }
+  }
+
+  const validatedGender = gender === "F" ? "F" : (gender === "M" ? "M" : existingPlayer.gender);
+  const oldActualName = existingPlayer.name;
+
+  return playerList.map(p => {
+    if (p.name.toLowerCase() === trimmedOldName.toLowerCase()) {
+      return {
+        ...p,
+        name: trimmedNewName,
+        gender: validatedGender
+      };
+    }
+
+    let updatedPlayer = p;
+
+    if (p.pastTeammates && typeof p.pastTeammates === "object" && !Array.isArray(p.pastTeammates)) {
+      if (oldActualName in p.pastTeammates && oldActualName !== trimmedNewName) {
+        const newPastTeammates = { ...p.pastTeammates };
+        newPastTeammates[trimmedNewName] = (newPastTeammates[trimmedNewName] || 0) + newPastTeammates[oldActualName];
+        delete newPastTeammates[oldActualName];
+        updatedPlayer = { ...updatedPlayer, pastTeammates: newPastTeammates };
+      }
+    } else if (Array.isArray(p.pastTeammates) && p.pastTeammates.includes(oldActualName)) {
+      const newPastTeammates = p.pastTeammates.map(n => n === oldActualName ? trimmedNewName : n);
+      updatedPlayer = { ...updatedPlayer, pastTeammates: newPastTeammates };
+    }
+
+    const oppObj = updatedPlayer.pastOpponents || p.pastOpponents;
+    if (oppObj && typeof oppObj === "object" && !Array.isArray(oppObj)) {
+      if (oldActualName in oppObj && oldActualName !== trimmedNewName) {
+        const newPastOpponents = { ...oppObj };
+        newPastOpponents[trimmedNewName] = (newPastOpponents[trimmedNewName] || 0) + newPastOpponents[oldActualName];
+        delete newPastOpponents[oldActualName];
+        updatedPlayer = { ...updatedPlayer, pastOpponents: newPastOpponents };
+      }
+    } else if (Array.isArray(oppObj) && oppObj.includes(oldActualName)) {
+      const newPastOpponents = oppObj.map(n => n === oldActualName ? trimmedNewName : n);
+      updatedPlayer = { ...updatedPlayer, pastOpponents: newPastOpponents };
+    }
+
+    if (Array.isArray(p.lastTeammates) && p.lastTeammates.includes(oldActualName)) {
+      const newLastTeammates = p.lastTeammates.map(n => n === oldActualName ? trimmedNewName : n);
+      updatedPlayer = { ...updatedPlayer, lastTeammates: newLastTeammates };
+    }
+
+    return updatedPlayer;
+  });
+}
+
+function updatePlayerGender(playerList, playerName, newGender) {
+  return editPlayer(playerList, { name: playerName, gender: newGender });
+}
+
+function updatePlayerName(playerList, oldName, newName) {
+  return editPlayer(playerList, { name: oldName, newName });
 }
 
 function removePlayer(playerList, playerName) {
@@ -444,6 +754,88 @@ function confirmAddPlayer() {
   players = addNewPlayer(players, { name, gender });
   renderStandings();
   closeAddPlayerModal();
+  saveTournamentState();
+}
+
+function openEditPlayerModal() {
+  const activePlayers = players.filter(p => p.active !== false);
+  if (activePlayers.length === 0) {
+    alert("Keine aktiven Spieler registriert.");
+    return;
+  }
+  const select = document.getElementById("editPlayerSelect");
+  select.innerHTML = activePlayers.map(p => `
+    <option value="${p.name}">${p.name} (${p.gender === "M" ? "Mann" : "Frau"})</option>
+  `).join("");
+
+  onEditPlayerSelectChange();
+  document.getElementById("editPlayerModal").style.display = "flex";
+}
+
+function onEditPlayerSelectChange() {
+  const select = document.getElementById("editPlayerSelect");
+  const nameInput = document.getElementById("editPlayerName");
+  const genderSelect = document.getElementById("editPlayerGender");
+  if (!select) return;
+  const selectedName = select.value;
+  const player = players.find(p => p.name === selectedName);
+  if (player) {
+    if (nameInput) nameInput.value = player.name;
+    if (genderSelect) genderSelect.value = player.gender === "F" ? "F" : "M";
+  }
+}
+
+function updateEditPlayerGenderSelect() {
+  onEditPlayerSelectChange();
+}
+
+function closeEditPlayerModal() {
+  const modal = document.getElementById("editPlayerModal");
+  if (modal) modal.style.display = "none";
+}
+
+function confirmEditPlayer() {
+  const select = document.getElementById("editPlayerSelect");
+  const nameInput = document.getElementById("editPlayerName");
+  const genderSelect = document.getElementById("editPlayerGender");
+  if (!select) return;
+  const selectedName = select.value;
+  const newName = nameInput ? nameInput.value.trim() : "";
+  const newGender = genderSelect ? genderSelect.value : "M";
+  if (!selectedName) return;
+
+  if (!newName) {
+    alert("Bitte einen Spielernamen eingeben.");
+    return;
+  }
+
+  if (newName.toLowerCase() !== selectedName.toLowerCase() &&
+      players.some(p => p.name.toLowerCase() === newName.toLowerCase())) {
+    alert(`Ein Spieler mit dem Namen "${newName}" existiert bereits.`);
+    return;
+  }
+
+  try {
+    players = editPlayer(players, { name: selectedName, newName, gender: newGender });
+  } catch (err) {
+    alert(err.message);
+    return;
+  }
+
+  if (currentTeams && currentTeams.length > 0) {
+    currentTeams.forEach(team => {
+      team.players.forEach(p => {
+        if (p.name === selectedName) {
+          p.name = newName;
+          p.gender = newGender;
+        }
+      });
+    });
+    renderTeams();
+  }
+
+  renderStandings();
+  closeEditPlayerModal();
   saveTournamentState();
 }
 
@@ -798,12 +1190,18 @@ if (typeof window !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     shuffle,
+    getTeammateCount,
+    getOpponentCount,
+    calculateAssignmentCost,
     buildTeamsFromPlayers,
     getTeamCount,
     applyRoundScores,
     sortStandings,
     getRankedStandings,
     addNewPlayer,
+    editPlayer,
+    updatePlayerGender,
+    updatePlayerName,
     removePlayer,
     getPresentationStandings,
     saveTournamentState,

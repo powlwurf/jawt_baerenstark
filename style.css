@@ -58,11 +58,11 @@ button:hover {
   letter-spacing: 0.5px;
 }
 
-/* --- Tournament Controls (All 5 buttons in one single row) --- */
+/* --- Tournament Controls --- */
 #tournamentControls {
   display: flex;
   flex-direction: row;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: stretch;
   gap: 8px;
@@ -72,8 +72,8 @@ button:hover {
 }
 
 #tournamentControls button {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 calc(16.666% - 8px);
+  min-width: 110px;
   margin: 0;
   padding: 12px 6px;
   font-size: 14px;
@@ -299,14 +299,15 @@ th, td {
     width: 100%; /* other buttons full width for touch */
   }
 
-  /* Keep all 5 tournament buttons in one row on mobile */
   #tournamentControls {
     flex-direction: row;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 4px;
   }
 
   #tournamentControls button {
+    flex: 1 1 calc(33.333% - 4px);
+    min-width: 0;
     width: auto;
     font-size: 11px;
     padding: 8px 3px;

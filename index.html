@@ -29,6 +29,7 @@
   <div id="tournamentControls" style="display:none;">
     <button onclick="startRound()">Neue Runde starten</button>
     <button onclick="openAddPlayerModal()">Spieler hinzufügen</button>
+    <button onclick="openEditPlayerModal()">Spieler bearbeiten</button>
     <button onclick="openRemovePlayerModal()">Spieler entfernen</button>
     <button onclick="startEvaluation()" style="background: #2E8B57;">Siegerehrung</button>
     <button onclick="openResetModal()" style="background: #B22222;">Turnier zurücksetzen</button>
@@ -118,6 +119,26 @@
     </div>
     <button onclick="confirmAddPlayer()">Hinzufügen</button>
     <button onclick="closeAddPlayerModal()">Abbrechen</button>
+  </div>
+</div>
+
+<!-- Edit Player During Tournament Modal -->
+<div id="editPlayerModal" class="modal" style="display:none;">
+  <div class="modal-content">
+    <h2>Spieler bearbeiten</h2>
+    <div style="margin: 10px 0; display: flex; flex-direction: column; gap: 10px;">
+      <label for="editPlayerSelect" style="font-weight: bold;">Spieler auswählen:</label>
+      <select id="editPlayerSelect" onchange="onEditPlayerSelectChange()" style="width: 100%;"></select>
+      <label for="editPlayerName" style="font-weight: bold;">Name:</label>
+      <input id="editPlayerName" placeholder="Spielername" style="width: 100%;" />
+      <label for="editPlayerGender" style="font-weight: bold;">Geschlecht:</label>
+      <select id="editPlayerGender" style="width: 100%;">
+        <option value="M">Mann</option>
+        <option value="F">Frau</option>
+      </select>
+    </div>
+    <button onclick="confirmEditPlayer()">Speichern</button>
+    <button onclick="closeEditPlayerModal()">Abbrechen</button>
   </div>
 </div>
 
