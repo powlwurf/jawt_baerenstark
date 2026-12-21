@@ -19,6 +19,8 @@ const {
   getOpponentCount,
   getTeammatePenalty,
   getOpponentPenalty,
+  getFieldPenalty,
+  getFieldCount,
   getEncounterEffectiveCount,
   DEFAULT_DECAY_FACTOR,
   calculateAssignmentCost
@@ -878,6 +880,68 @@ describe("Volleyball Tournament - Unit Tests", () => {
 
       assert.equal(teams1.length, 4);
       assert.equal(teams2.length, 4);
+    });
+
+    it("should track past fields in applyRoundScores and penalize repeating the same field", () => {
+      const p1 = { name: "Alice", gender: "F", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p2 = { name: "Bob", gender: "M", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p3 = { name: "Charlie", gender: "M", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+      const p4 = { name: "Diana", gender: "F", stars: 0, pointDiff: 0, gamesPlayed: 0 };
+
+      // Match 0 is on Field 1
+      const team1 = { id: 1, players: [p1, p2] };
+      const team2 = { id: 2, players: [p3, p4] };
+      const matches = [[team1, team2]];
+
+      applyRoundScores(matches, [{ a: 25, b: 20 }], 1);
+
+      assert.equal(p1.lastField, 1);
+      assert.equal(p2.lastField, 1);
+      assert.equal(p3.lastField, 1);
+      assert.equal(p4.lastField, 1);
+      assert.equal(getFieldCount(p1, 1), 1);
+      assert.equal(getFieldCount(p1, 2), 0);
+
+      // Penalty on Field 1 should be > 0, while Field 2 should be 0
+      const penF1 = getFieldPenalty(p1, 1, 2, 0.65);
+      const penF2 = getFieldPenalty(p1, 2, 2, 0.65);
+      assert.ok(penF1 > 0, "Field 1 penalty should be positive");
+      assert.equal(penF2, 0, "Field 2 penalty should be 0");
+    });
+
+    it("should encourage players to rotate and play on different fields across rounds", (t) => {
+      // 18 players across 6 teams (3 fields)
+      const players = createMockPlayers(9, 9);
+      const playerFieldHistory = {};
+      players.forEach(p => playerFieldHistory[p.name] = []);
+
+      for (let round = 1; round <= 4; round++) {
+        const teams = buildTeamsFromPlayers(players, 6, { currentRound: round });
+        const matches = [
+          [teams[0], teams[1]],
+          [teams[2], teams[3]],
+          [teams[4], teams[5]]
+        ];
+
+        matches.forEach((m, i) => {
+          const fieldNum = i + 1;
+          m[0].players.forEach(p => playerFieldHistory[p.name].push(fieldNum));
+          m[1].players.forEach(p => playerFieldHistory[p.name].push(fieldNum));
+        });
+
+        applyRoundScores(matches, [{ a: 25, b: 20 }, { a: 25, b: 23 }, { a: 20, b: 25 }], round);
+      }
+
+      // Check that across 4 rounds, players play on multiple distinct fields (average >= 2.0 out of 3)
+      let sumDistinct = 0;
+      players.forEach(p => {
+        const distinct = new Set(playerFieldHistory[p.name]).size;
+        sumDistinct += distinct;
+      });
+      const avgDistinct = sumDistinct / players.length;
+
+      t.diagnostic(`Average distinct fields per player over 4 rounds: ${avgDistinct.toFixed(2)}`);
+      assert.ok(avgDistinct >= 2.0, `Expected average distinct fields >= 2.0, got ${avgDistinct}`);
     });
   });
 });

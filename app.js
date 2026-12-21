@@ -47,8 +47,10 @@ function startTournament() {
       pointDiff: 0,
       gamesPlayed: 0,
       lastTeammates: [],
+      lastField: null,
       pastTeammates: {},
       pastOpponents: {},
+      pastFields: {},
       active: true
     });
   });
@@ -155,7 +157,7 @@ function getTeammatePenalty(p1, p2, currentRound = roundNumber, decayFactor = DE
 
   const effectiveCount = Math.max(eff1, eff2);
   if (effectiveCount <= 0) return 0;
-  return effectiveCount * 1000 + effectiveCount * effectiveCount * 500;
+  return effectiveCount * 10000 + effectiveCount * effectiveCount * 5000;
 }
 
 function getOpponentPenalty(p1, p2, currentRound = roundNumber, decayFactor = DEFAULT_DECAY_FACTOR) {
@@ -183,7 +185,47 @@ function getOpponentPenalty(p1, p2, currentRound = roundNumber, decayFactor = DE
 
   const effectiveCount = Math.max(eff1, eff2);
   if (effectiveCount <= 0) return 0;
-  return effectiveCount * 800 + effectiveCount * effectiveCount * 400;
+  return effectiveCount * 4000 + effectiveCount * effectiveCount * 2000;
+}
+
+function getFieldCount(player, fieldNumber) {
+  if (!player || !fieldNumber) return 0;
+  const history = player.pastFields || player.fieldHistory;
+  if (!history) {
+    if (player.lastField === fieldNumber) return 1;
+    return 0;
+  }
+  if (Array.isArray(history)) {
+    return history.filter(f => f === fieldNumber).length;
+  }
+  if (typeof history === "object") {
+    const entry = history[fieldNumber];
+    if (typeof entry === "number") return entry;
+    if (entry && typeof entry === "object") {
+      return entry.count || (Array.isArray(entry.rounds) ? entry.rounds.length : 0);
+    }
+  }
+  if (player.lastField === fieldNumber) return 1;
+  return 0;
+}
+
+function getFieldPenalty(player, fieldNumber, currentRound = roundNumber, decayFactor = DEFAULT_DECAY_FACTOR) {
+  if (!player || !fieldNumber) return 0;
+  const history = player.pastFields || player.fieldHistory;
+  let effectiveCount = 0;
+
+  if (history) {
+    if (Array.isArray(history)) {
+      effectiveCount = history.filter(f => f === fieldNumber).length;
+    } else if (typeof history === "object" && history[fieldNumber]) {
+      effectiveCount = getEncounterEffectiveCount(history[fieldNumber], currentRound, decayFactor);
+    }
+  } else if (player.lastField === fieldNumber) {
+    effectiveCount = 1;
+  }
+
+  if (effectiveCount <= 0) return 0;
+  return effectiveCount * 50 + effectiveCount * effectiveCount * 25;
 }
 
 function getTeammateCount(p1, p2) {
@@ -271,13 +313,21 @@ function calculateAssignmentCost(teams, options = {}) {
   }
 
   // 2. Opponents: pairs across opposing teams in the same match (0 vs 1, 2 vs 3, ...)
+  // 3. Field diversity: penalize repeatedly placing players on the same field
   for (let m = 0; m + 1 < teams.length; m += 2) {
+    const fieldNumber = (m / 2) + 1;
     const teamA = teams[m].players;
     const teamB = teams[m + 1].players;
+
     for (let i = 0; i < teamA.length; i++) {
+      cost += getFieldPenalty(teamA[i], fieldNumber, currentRound, decayFactor);
       for (let j = 0; j < teamB.length; j++) {
         cost += getOpponentPenalty(teamA[i], teamB[j], currentRound, decayFactor);
       }
+    }
+
+    for (let i = 0; i < teamB.length; i++) {
+      cost += getFieldPenalty(teamB[i], fieldNumber, currentRound, decayFactor);
     }
   }
 
@@ -404,15 +454,50 @@ function buildTeamsFromPlayers(playerList, teamCount = 6, options = {}) {
         }
       }
 
+      // 3. Match swap between fields if both matches have equal total sizes
+      for (let m1 = 0; m1 + 1 < teamCount; m1 += 2) {
+        for (let m2 = m1 + 2; m2 + 1 < teamCount; m2 += 2) {
+          const sizeM1 = candidateTeams[m1].players.length + candidateTeams[m1 + 1].players.length;
+          const sizeM2 = candidateTeams[m2].players.length + candidateTeams[m2 + 1].players.length;
+          if (sizeM1 === sizeM2) {
+            const tA1 = candidateTeams[m1].players;
+            const tB1 = candidateTeams[m1 + 1].players;
+            candidateTeams[m1].players = candidateTeams[m2].players;
+            candidateTeams[m1 + 1].players = candidateTeams[m2 + 1].players;
+            candidateTeams[m2].players = tA1;
+            candidateTeams[m2 + 1].players = tB1;
+
+            const newCost = calculateAssignmentCost(candidateTeams, costOpts);
+            const delta = newCost - currentCost;
+            if (delta < bestDelta) {
+              bestDelta = delta;
+              bestMove = { type: "m", m1, m2 };
+            }
+
+            candidateTeams[m2].players = candidateTeams[m1].players;
+            candidateTeams[m2 + 1].players = candidateTeams[m1 + 1].players;
+            candidateTeams[m1].players = tA1;
+            candidateTeams[m1 + 1].players = tB1;
+          }
+        }
+      }
+
       if (bestMove) {
         if (bestMove.type === "p") {
           const temp = candidateTeams[bestMove.t1].players[bestMove.i];
           candidateTeams[bestMove.t1].players[bestMove.i] = candidateTeams[bestMove.t2].players[bestMove.j];
           candidateTeams[bestMove.t2].players[bestMove.j] = temp;
-        } else {
+        } else if (bestMove.type === "t") {
           const temp = candidateTeams[bestMove.t1].players;
           candidateTeams[bestMove.t1].players = candidateTeams[bestMove.t2].players;
           candidateTeams[bestMove.t2].players = temp;
+        } else if (bestMove.type === "m") {
+          const tA1 = candidateTeams[bestMove.m1].players;
+          const tB1 = candidateTeams[bestMove.m1 + 1].players;
+          candidateTeams[bestMove.m1].players = candidateTeams[bestMove.m2].players;
+          candidateTeams[bestMove.m1 + 1].players = candidateTeams[bestMove.m2 + 1].players;
+          candidateTeams[bestMove.m2].players = tA1;
+          candidateTeams[bestMove.m2 + 1].players = tB1;
         }
         currentCost += bestDelta;
         if (currentCost === 0) break;
@@ -661,11 +746,14 @@ function applyRoundScores(matches, scores, currentRound = roundNumber) {
     const team0 = m[0].players;
     const team1 = m[1].players;
 
+    const fieldNumber = i + 1;
+
     team0.forEach(p => {
       p.stars += sA;
       p.pointDiff += a - b;
       p.gamesPlayed++;
       p.lastTeammates = team0.map(x => x.name);
+      p.lastField = fieldNumber;
 
       if (!p.pastTeammates || typeof p.pastTeammates !== "object" || Array.isArray(p.pastTeammates)) {
         p.pastTeammates = {};
@@ -673,6 +761,11 @@ function applyRoundScores(matches, scores, currentRound = roundNumber) {
       if (!p.pastOpponents || typeof p.pastOpponents !== "object" || Array.isArray(p.pastOpponents)) {
         p.pastOpponents = {};
       }
+      if (!p.pastFields || typeof p.pastFields !== "object" || Array.isArray(p.pastFields)) {
+        p.pastFields = {};
+      }
+
+      recordEncounter(p.pastFields, fieldNumber, roundNum);
 
       team0.forEach(teammate => {
         if (teammate.name !== p.name) {
@@ -690,6 +783,7 @@ function applyRoundScores(matches, scores, currentRound = roundNumber) {
       p.pointDiff += b - a;
       p.gamesPlayed++;
       p.lastTeammates = team1.map(x => x.name);
+      p.lastField = fieldNumber;
 
       if (!p.pastTeammates || typeof p.pastTeammates !== "object" || Array.isArray(p.pastTeammates)) {
         p.pastTeammates = {};
@@ -697,6 +791,11 @@ function applyRoundScores(matches, scores, currentRound = roundNumber) {
       if (!p.pastOpponents || typeof p.pastOpponents !== "object" || Array.isArray(p.pastOpponents)) {
         p.pastOpponents = {};
       }
+      if (!p.pastFields || typeof p.pastFields !== "object" || Array.isArray(p.pastFields)) {
+        p.pastFields = {};
+      }
+
+      recordEncounter(p.pastFields, fieldNumber, roundNum);
 
       team1.forEach(teammate => {
         if (teammate.name !== p.name) {
@@ -762,7 +861,8 @@ function addNewPlayer(playerList, { name, gender }) {
           active: true,
           gender: gender === "F" ? "F" : (gender === "M" ? "M" : p.gender),
           pastTeammates: p.pastTeammates || {},
-          pastOpponents: p.pastOpponents || {}
+          pastOpponents: p.pastOpponents || {},
+          pastFields: p.pastFields || {}
         };
       }
       return p;
@@ -775,8 +875,10 @@ function addNewPlayer(playerList, { name, gender }) {
     pointDiff: 0,
     gamesPlayed: 0,
     lastTeammates: [],
+    lastField: null,
     pastTeammates: {},
     pastOpponents: {},
+    pastFields: {},
     active: true
   };
   return [...playerList, newPlayer];
@@ -1341,6 +1443,8 @@ if (typeof module !== "undefined" && module.exports) {
     getEncounterEffectiveCount,
     getTeammatePenalty,
     getOpponentPenalty,
+    getFieldPenalty,
+    getFieldCount,
     getTeammateCount,
     getOpponentCount,
     calculateAssignmentCost,
