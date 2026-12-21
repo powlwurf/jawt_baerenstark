@@ -86,6 +86,106 @@ function shuffle(arr) {
   return copy;
 }
 
+const DEFAULT_DECAY_FACTOR = 0.65;
+
+function getEncounterEffectiveCount(historyEntry, currentRound = roundNumber, decayFactor = DEFAULT_DECAY_FACTOR) {
+  if (!historyEntry) return 0;
+  if (typeof historyEntry === "number") {
+    return historyEntry;
+  }
+  if (Array.isArray(historyEntry)) {
+    if (historyEntry.length === 0) return 0;
+    if (typeof historyEntry[0] === "number") {
+      let sum = 0;
+      for (const r of historyEntry) {
+        const elapsed = currentRound && currentRound > r ? currentRound - r : 1;
+        sum += Math.pow(decayFactor, Math.max(0, elapsed - 1));
+      }
+      return sum;
+    }
+    return historyEntry.length;
+  }
+  if (typeof historyEntry === "object") {
+    if (Array.isArray(historyEntry.rounds) && historyEntry.rounds.length > 0) {
+      let sum = 0;
+      for (const r of historyEntry.rounds) {
+        const elapsed = currentRound && currentRound > r ? currentRound - r : 1;
+        sum += Math.pow(decayFactor, Math.max(0, elapsed - 1));
+      }
+      return sum;
+    }
+    if (historyEntry.lastRound !== undefined && historyEntry.count !== undefined) {
+      const elapsed = currentRound && currentRound > historyEntry.lastRound ? currentRound - historyEntry.lastRound : 1;
+      const recentWeight = Math.pow(decayFactor, Math.max(0, elapsed - 1));
+      return recentWeight + Math.max(0, (Number(historyEntry.count) || 1) - 1) * Math.pow(decayFactor, elapsed);
+    }
+    if (historyEntry.count !== undefined) {
+      return Number(historyEntry.count) || 0;
+    }
+  }
+  return 0;
+}
+
+function getTeammatePenalty(p1, p2, currentRound = roundNumber, decayFactor = DEFAULT_DECAY_FACTOR) {
+  if (!p1 || !p2 || p1.name === p2.name) return 0;
+  const name2 = p2.name;
+  let eff1 = 0;
+  const h1 = p1.pastTeammates || p1.teammatesHistory || p1.teammateHistory;
+  if (h1) {
+    if (Array.isArray(h1)) {
+      eff1 = h1.filter(n => n === name2).length;
+    } else if (typeof h1 === "object" && h1[name2]) {
+      eff1 = getEncounterEffectiveCount(h1[name2], currentRound, decayFactor);
+    }
+  } else if (Array.isArray(p1.lastTeammates) && p1.lastTeammates.includes(name2)) {
+    eff1 = 1;
+  }
+
+  let eff2 = 0;
+  const h2 = p2.pastTeammates || p2.teammatesHistory || p2.teammateHistory;
+  if (h2) {
+    if (Array.isArray(h2)) {
+      eff2 = h2.filter(n => n === p1.name).length;
+    } else if (typeof h2 === "object" && h2[p1.name]) {
+      eff2 = getEncounterEffectiveCount(h2[p1.name], currentRound, decayFactor);
+    }
+  } else if (Array.isArray(p2.lastTeammates) && p2.lastTeammates.includes(p1.name)) {
+    eff2 = 1;
+  }
+
+  const effectiveCount = Math.max(eff1, eff2);
+  if (effectiveCount <= 0) return 0;
+  return effectiveCount * 1000 + effectiveCount * effectiveCount * 500;
+}
+
+function getOpponentPenalty(p1, p2, currentRound = roundNumber, decayFactor = DEFAULT_DECAY_FACTOR) {
+  if (!p1 || !p2 || p1.name === p2.name) return 0;
+  const name2 = p2.name;
+  let eff1 = 0;
+  const h1 = p1.pastOpponents || p1.opponentsHistory || p1.opponentHistory;
+  if (h1) {
+    if (Array.isArray(h1)) {
+      eff1 = h1.filter(n => n === name2).length;
+    } else if (typeof h1 === "object" && h1[name2]) {
+      eff1 = getEncounterEffectiveCount(h1[name2], currentRound, decayFactor);
+    }
+  }
+
+  let eff2 = 0;
+  const h2 = p2.pastOpponents || p2.opponentsHistory || p2.opponentHistory;
+  if (h2) {
+    if (Array.isArray(h2)) {
+      eff2 = h2.filter(n => n === p1.name).length;
+    } else if (typeof h2 === "object" && h2[p1.name]) {
+      eff2 = getEncounterEffectiveCount(h2[p1.name], currentRound, decayFactor);
+    }
+  }
+
+  const effectiveCount = Math.max(eff1, eff2);
+  if (effectiveCount <= 0) return 0;
+  return effectiveCount * 800 + effectiveCount * effectiveCount * 400;
+}
+
 function getTeammateCount(p1, p2) {
   if (!p1 || !p2 || p1.name === p2.name) return 0;
   let count1 = 0;
@@ -94,7 +194,9 @@ function getTeammateCount(p1, p2) {
     if (Array.isArray(h1)) {
       count1 = h1.filter(n => n === p2.name).length;
     } else if (typeof h1 === "object" && h1[p2.name]) {
-      count1 = Number(h1[p2.name]) || 0;
+      const entry = h1[p2.name];
+      if (typeof entry === "number") count1 = entry;
+      else if (typeof entry === "object") count1 = entry.count || (Array.isArray(entry.rounds) ? entry.rounds.length : 0);
     }
   } else if (Array.isArray(p1.lastTeammates) && p1.lastTeammates.includes(p2.name)) {
     count1 = 1;
@@ -106,7 +208,9 @@ function getTeammateCount(p1, p2) {
     if (Array.isArray(h2)) {
       count2 = h2.filter(n => n === p1.name).length;
     } else if (typeof h2 === "object" && h2[p1.name]) {
-      count2 = Number(h2[p1.name]) || 0;
+      const entry = h2[p1.name];
+      if (typeof entry === "number") count2 = entry;
+      else if (typeof entry === "object") count2 = entry.count || (Array.isArray(entry.rounds) ? entry.rounds.length : 0);
     }
   } else if (Array.isArray(p2.lastTeammates) && p2.lastTeammates.includes(p1.name)) {
     count2 = 1;
@@ -123,7 +227,9 @@ function getOpponentCount(p1, p2) {
     if (Array.isArray(h1)) {
       count1 = h1.filter(n => n === p2.name).length;
     } else if (typeof h1 === "object" && h1[p2.name]) {
-      count1 = Number(h1[p2.name]) || 0;
+      const entry = h1[p2.name];
+      if (typeof entry === "number") count1 = entry;
+      else if (typeof entry === "object") count1 = entry.count || (Array.isArray(entry.rounds) ? entry.rounds.length : 0);
     }
   }
 
@@ -133,14 +239,25 @@ function getOpponentCount(p1, p2) {
     if (Array.isArray(h2)) {
       count2 = h2.filter(n => n === p1.name).length;
     } else if (typeof h2 === "object" && h2[p1.name]) {
-      count2 = Number(h2[p1.name]) || 0;
+      const entry = h2[p1.name];
+      if (typeof entry === "number") count2 = entry;
+      else if (typeof entry === "object") count2 = entry.count || (Array.isArray(entry.rounds) ? entry.rounds.length : 0);
     }
   }
 
   return Math.max(count1, count2);
 }
 
-function calculateAssignmentCost(teams) {
+function calculateAssignmentCost(teams, options = {}) {
+  let decayFactor = DEFAULT_DECAY_FACTOR;
+  let currentRound = roundNumber;
+  if (typeof options === "number") {
+    decayFactor = options;
+  } else if (options && typeof options === "object") {
+    if (options.decayFactor !== undefined) decayFactor = Number(options.decayFactor);
+    if (options.currentRound !== undefined) currentRound = Number(options.currentRound);
+  }
+
   let cost = 0;
 
   // 1. Teammates: pairs within the same team
@@ -148,10 +265,7 @@ function calculateAssignmentCost(teams) {
     const list = teams[t].players;
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
-        const teamRepeat = getTeammateCount(list[i], list[j]);
-        if (teamRepeat > 0) {
-          cost += teamRepeat * 1000 + teamRepeat * teamRepeat * 500;
-        }
+        cost += getTeammatePenalty(list[i], list[j], currentRound, decayFactor);
       }
     }
   }
@@ -162,10 +276,7 @@ function calculateAssignmentCost(teams) {
     const teamB = teams[m + 1].players;
     for (let i = 0; i < teamA.length; i++) {
       for (let j = 0; j < teamB.length; j++) {
-        const oppRepeat = getOpponentCount(teamA[i], teamB[j]);
-        if (oppRepeat > 0) {
-          cost += oppRepeat * 800 + oppRepeat * oppRepeat * 400;
-        }
+        cost += getOpponentPenalty(teamA[i], teamB[j], currentRound, decayFactor);
       }
     }
   }
@@ -173,7 +284,7 @@ function calculateAssignmentCost(teams) {
   return cost;
 }
 
-function buildTeamsFromPlayers(playerList, teamCount = 6) {
+function buildTeamsFromPlayers(playerList, teamCount = 6, options = {}) {
   const teams = Array.from({ length: teamCount }, (_, i) => ({
     id: i + 1,
     players: []
@@ -188,6 +299,17 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
   if (activePlayers.length === 0) {
     return teams;
   }
+
+  let decayFactor = DEFAULT_DECAY_FACTOR;
+  let currentRound = roundNumber;
+  if (typeof options === "number") {
+    decayFactor = options;
+  } else if (options && typeof options === "object") {
+    if (options.decayFactor !== undefined) decayFactor = Number(options.decayFactor);
+    if (options.currentRound !== undefined) currentRound = Number(options.currentRound);
+  }
+
+  const costOpts = { decayFactor, currentRound };
 
   const men = activePlayers.filter(p => p.gender === "M");
   const women = activePlayers.filter(p => p.gender === "F");
@@ -222,7 +344,7 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
       for (let s = 0; s < otherSlots[t]; s++) candidateTeams[t].players.push(shufOthers[oIdx++]);
     }
 
-    let currentCost = calculateAssignmentCost(candidateTeams);
+    let currentCost = calculateAssignmentCost(candidateTeams, costOpts);
     if (currentCost === 0) {
       if (globalBestCost > 0) {
         globalBestCost = 0;
@@ -250,7 +372,7 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
                 p1s[i] = p2s[j];
                 p2s[j] = temp;
 
-                const newCost = calculateAssignmentCost(candidateTeams);
+                const newCost = calculateAssignmentCost(candidateTeams, costOpts);
                 const delta = newCost - currentCost;
                 if (delta < bestDelta) {
                   bestDelta = delta;
@@ -269,7 +391,7 @@ function buildTeamsFromPlayers(playerList, teamCount = 6) {
             candidateTeams[t1].players = candidateTeams[t2].players;
             candidateTeams[t2].players = temp;
 
-            const newCost = calculateAssignmentCost(candidateTeams);
+            const newCost = calculateAssignmentCost(candidateTeams, costOpts);
             const delta = newCost - currentCost;
             if (delta < bestDelta) {
               bestDelta = delta;
@@ -503,7 +625,32 @@ function saveAllMatches() {
 }
 
 // --- Confirm save all ---
-function applyRoundScores(matches, scores) {
+function recordEncounter(historyObj, otherName, roundNum) {
+  const current = historyObj[otherName];
+  if (typeof current === "number") {
+    historyObj[otherName] = {
+      count: current + 1,
+      lastRound: roundNum,
+      rounds: [roundNum]
+    };
+  } else if (current && typeof current === "object" && !Array.isArray(current)) {
+    const rounds = Array.isArray(current.rounds) ? [...current.rounds, roundNum] : [roundNum];
+    historyObj[otherName] = {
+      count: (current.count || 0) + 1,
+      lastRound: roundNum,
+      rounds
+    };
+  } else {
+    historyObj[otherName] = {
+      count: 1,
+      lastRound: roundNum,
+      rounds: [roundNum]
+    };
+  }
+}
+
+function applyRoundScores(matches, scores, currentRound = roundNumber) {
+  const roundNum = currentRound || 1;
   matches.forEach((m, i) => {
     const { a, b } = scores[i];
     let sA = 0, sB = 0;
@@ -529,12 +676,12 @@ function applyRoundScores(matches, scores) {
 
       team0.forEach(teammate => {
         if (teammate.name !== p.name) {
-          p.pastTeammates[teammate.name] = (p.pastTeammates[teammate.name] || 0) + 1;
+          recordEncounter(p.pastTeammates, teammate.name, roundNum);
         }
       });
 
       team1.forEach(opp => {
-        p.pastOpponents[opp.name] = (p.pastOpponents[opp.name] || 0) + 1;
+        recordEncounter(p.pastOpponents, opp.name, roundNum);
       });
     });
 
@@ -553,12 +700,12 @@ function applyRoundScores(matches, scores) {
 
       team1.forEach(teammate => {
         if (teammate.name !== p.name) {
-          p.pastTeammates[teammate.name] = (p.pastTeammates[teammate.name] || 0) + 1;
+          recordEncounter(p.pastTeammates, teammate.name, roundNum);
         }
       });
 
       team0.forEach(opp => {
-        p.pastOpponents[opp.name] = (p.pastOpponents[opp.name] || 0) + 1;
+        recordEncounter(p.pastOpponents, opp.name, roundNum);
       });
     });
   });
@@ -1190,6 +1337,10 @@ if (typeof window !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     shuffle,
+    DEFAULT_DECAY_FACTOR,
+    getEncounterEffectiveCount,
+    getTeammatePenalty,
+    getOpponentPenalty,
     getTeammateCount,
     getOpponentCount,
     calculateAssignmentCost,

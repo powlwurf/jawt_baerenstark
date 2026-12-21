@@ -17,6 +17,10 @@ const {
   clearTournamentState,
   getTeammateCount,
   getOpponentCount,
+  getTeammatePenalty,
+  getOpponentPenalty,
+  getEncounterEffectiveCount,
+  DEFAULT_DECAY_FACTOR,
   calculateAssignmentCost
 } = require("../app.js");
 
@@ -808,6 +812,72 @@ describe("Volleyball Tournament - Unit Tests", () => {
       // Teammates and opponent repeats should be minimized significantly (far below random baseline of ~40+ and ~70+)
       assert.ok(cumulativeTeammateRepeats <= 8, `Cumulative teammate repeats should be <= 8, got ${cumulativeTeammateRepeats}`);
       assert.ok(cumulativeOpponentRepeats <= 45, `Cumulative opponent repeats should be <= 45, got ${cumulativeOpponentRepeats}`);
+    });
+
+    it("should decay encounter penalties over elapsed rounds/matches using the decay factor", () => {
+      // Encounter happened in round 1
+      const historyEntry = { count: 1, lastRound: 1, rounds: [1] };
+
+      // In round 2 (1 round elapsed): full weight (decayFactor^0 = 1.0)
+      const effRound2 = getEncounterEffectiveCount(historyEntry, 2, 0.65);
+      assert.equal(effRound2, 1.0);
+
+      // In round 3 (2 rounds elapsed): weight is 0.65^1 = 0.65
+      const effRound3 = getEncounterEffectiveCount(historyEntry, 3, 0.65);
+      assert.equal(effRound3, 0.65);
+
+      // In round 4 (3 rounds elapsed): weight is 0.65^2 = 0.4225
+      const effRound4 = getEncounterEffectiveCount(historyEntry, 4, 0.65);
+      assert.ok(Math.abs(effRound4 - 0.4225) < 1e-6);
+
+      // Verify penalties decrease over time: Round 2 > Round 3 > Round 4
+      const p1 = { name: "Alice", pastTeammates: { Bob: historyEntry } };
+      const p2 = { name: "Bob", pastTeammates: { Alice: historyEntry } };
+
+      const penR2 = getTeammatePenalty(p1, p2, 2, 0.65);
+      const penR3 = getTeammatePenalty(p1, p2, 3, 0.65);
+      const penR4 = getTeammatePenalty(p1, p2, 4, 0.65);
+
+      assert.ok(penR2 > penR3, `Penalty in round 2 (${penR2}) must be higher than round 3 (${penR3})`);
+      assert.ok(penR3 > penR4, `Penalty in round 3 (${penR3}) must be higher than round 4 (${penR4})`);
+    });
+
+    it("should prefer rematching with a player from an older round over a player from the most recent round", () => {
+      // Player A played with Player B in round 1, and with Player C in round 3.
+      // Now in round 4, if Player A must be matched with either B or C, matching with B should have much lower penalty.
+      const playerA = {
+        name: "A",
+        gender: "M",
+        pastTeammates: {
+          B: { count: 1, lastRound: 1, rounds: [1] },
+          C: { count: 1, lastRound: 3, rounds: [3] }
+        }
+      };
+      const playerB = {
+        name: "B",
+        gender: "M",
+        pastTeammates: { A: { count: 1, lastRound: 1, rounds: [1] } }
+      };
+      const playerC = {
+        name: "C",
+        gender: "M",
+        pastTeammates: { A: { count: 1, lastRound: 3, rounds: [3] } }
+      };
+
+      const penaltyWithB = getTeammatePenalty(playerA, playerB, 4, 0.65);
+      const penaltyWithC = getTeammatePenalty(playerA, playerC, 4, 0.65);
+
+      assert.ok(penaltyWithC > penaltyWithB * 2, `Penalty with recent partner C (${penaltyWithC}) must be much higher than older partner B (${penaltyWithB})`);
+    });
+
+    it("should accept custom decayFactor option in buildTeamsFromPlayers", () => {
+      const players = createMockPlayers(6, 6);
+      // Custom factor passed as number or object
+      const teams1 = buildTeamsFromPlayers(players, 4, 0.5);
+      const teams2 = buildTeamsFromPlayers(players, 4, { decayFactor: 0.8, currentRound: 3 });
+
+      assert.equal(teams1.length, 4);
+      assert.equal(teams2.length, 4);
     });
   });
 });
